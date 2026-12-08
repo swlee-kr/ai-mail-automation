@@ -1,0 +1,1102 @@
+{
+  "name": "AI 메일 자동화",
+  "nodes": [
+    {
+      "id": "cd4a6761-5984-4bff-a62a-d38283dd3fb0",
+      "name": "Gmail 새 메일",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "simple": false,
+        "maxResults": 50,
+        "filters": {
+          "q": "in:inbox -subject:자동알림 -from:n8n.io -from:mailer-daemon"
+        },
+        "options": {
+          "downloadAttachments": true,
+          "dataPropertyAttachmentsPrefixName": "attachment_"
+        }
+      }
+    },
+    {
+      "id": "e0a0bab3-1c3c-4c81-9a23-042574f7ebe0",
+      "name": "메일 정리",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// ▼▼▼ 설정: 여기만 바꾸면 됩니다 ▼▼▼\nconst SHEET_URL = 'https://docs.google.com/spreadsheets/d/1dlNeJgBcp9ZIWYB2rDuhF-H414yBuxBMj6VJdYYmR-o/edit';\nconst MODEL = 'gemini-flash-lite-latest';   // 무료 한도가 넉넉한 Flash Lite (하루 500회)\nconst COMPANY = '생활용품 온라인 쇼핑몰';\n// ▲▲▲ 설정 끝 ▲▲▲\n\nconst today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' });\nconst nowText = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Seoul' }).slice(0, 16);\n\nconst PROMPT = `너는 ${COMPANY}의 메일함을 정리하는 업무 담당자다. 오늘 날짜는 ${today}이다.\n아래 메일(첨부 PDF가 있으면 함께)을 읽고 정해진 JSON 형식으로만 답하라.\n\n[분류 기준]\n- 청구서: 거래처가 대금 지급을 요청하는 청구서/인보이스가 첨부된 메일. 견적서는 청구서가 아니다.\n- 이력서: 채용에 지원하며 이력서를 보낸 메일.\n- 문의: 고객이 주문·상품·결제·배송 등에 대해 답변이나 조치를 요청하는 메일. 본문에 '청구서' 같은 단어가 있어도 고객이 묻는 것이면 문의다.\n- 기타: 위 셋이 아닌 것 (견적서, 뉴스레터, 광고, 내부 업무 메일, 요청 없는 감사 인사, 자동 회신 등).\n\n[긴급도]\n- 높음: 파손·분실·중복결제·출고 전 변경 요청·반복 민원이나 신고 언급, 지급기한이 오늘 이전인 청구서, 합계 500만 원 이상 청구서\n- 보통: 일반적인 처리 요청, 이력서\n- 낮음: 단순 정보 문의, 건의, 기타 메일\n\n[추출 규칙]\n- 분류에 맞는 객체(invoice / resume / inquiry) 하나만 채우고, 나머지는 생략한다.\n- 금액은 쉼표 없는 숫자(VAT 포함 합계), 날짜는 YYYY-MM-DD.\n- 경력연수는 경력 기간을 합친 년수(소수 첫째 자리까지), 경력이 없으면 0.\n- 주문번호가 여러 개면 쉼표로 이어 쓴다. 없으면 빈 문자열.\n- 문서나 메일에 없는 정보는 지어내지 말고 빈 값으로 둔다.\n- confidence는 분류에 대한 확신(0~1). 애매하면 낮게 준다.\n- inquiry.reply_draft: 고객에게 보낼 정중한 한국어 답장 초안. 확인되지 않은 환불·보상을 약속하지 말고, 필요한 정보가 있으면 요청한다. 고객이 영어로 썼으면 영어로 쓴다. 서명은 '고객지원팀 드림'.`;\n\nconst SCHEMA = {\n  type: 'OBJECT',\n  properties: {\n    category: { type: 'STRING', enum: ['청구서', '이력서', '문의', '기타'] },\n    confidence: { type: 'NUMBER' },\n    urgency: { type: 'STRING', enum: ['높음', '보통', '낮음'] },\n    summary: { type: 'STRING', description: '한 문장 요약' },\n    reason: { type: 'STRING', description: '이렇게 분류한 근거 한 문장' },\n    invoice: { type: 'OBJECT', properties: {\n      vendor: { type: 'STRING' }, invoice_no: { type: 'STRING' }, total: { type: 'NUMBER' },\n      issue_date: { type: 'STRING' }, due_date: { type: 'STRING' } } },\n    resume: { type: 'OBJECT', properties: {\n      name: { type: 'STRING' }, position: { type: 'STRING' }, years: { type: 'NUMBER' },\n      skills: { type: 'ARRAY', items: { type: 'STRING' } }, email: { type: 'STRING' }, phone: { type: 'STRING' } } },\n    inquiry: { type: 'OBJECT', properties: {\n      customer: { type: 'STRING' },\n      type: { type: 'STRING', enum: ['환불', '교환', '배송', '제품문의', '불만', '결제·계정', '대량구매', '기타'] },\n      order_no: { type: 'STRING' }, request: { type: 'STRING' }, reply_draft: { type: 'STRING' } } },\n    other_reason: { type: 'STRING' },\n  },\n  required: ['category', 'confidence', 'urgency', 'summary', 'reason'],\n};\n\nconst items = $input.all();\nconst out = [];\nfor (let i = 0; i < items.length; i++) {\n  const m = items[i].json;\n  const rawSubject = m.subject || '';\n  const t = rawSubject.match(/^\\s*\\[(T\\d+)\\]\\s*/);          // 테스트 번호는 떼고 AI에게 보내지 않음\n  const subject = t ? rawSubject.slice(t[0].length) : rawSubject;\n  const body = (m.text || '').slice(0, 8000);\n\n  const pdfParts = [];\n  const attNames = [];\n  for (const [key, bin] of Object.entries(items[i].binary || {})) {\n    attNames.push(bin.fileName || key);\n    const isPdf = bin.mimeType === 'application/pdf' || (bin.fileName || '').toLowerCase().endsWith('.pdf');\n    if (!isPdf) continue;\n    const buf = await this.helpers.getBinaryDataBuffer(i, key);\n    pdfParts.push({ inlineData: { mimeType: 'application/pdf', data: buf.toString('base64') } });\n  }\n\n  out.push({ json: {\n    sheetUrl: SHEET_URL,\n    model: MODEL,\n    mailId: m.id,\n    threadId: m.threadId,\n    testId: t ? t[1] : '',\n    subject,\n    fromAddr: m.from?.value?.[0]?.address || '',\n    toAddr: m.to?.value?.[0]?.address || '',\n    receivedAt: m.date ? new Date(m.date).toLocaleString('sv-SE', { timeZone: 'Asia/Seoul' }).slice(0, 16) : nowText,\n    attachments: attNames.join(', '),\n    geminiBody: {\n      contents: [{ role: 'user', parts: [\n        { text: `${PROMPT}\\n\\n[메일]\\n제목: ${subject}\\n첨부파일: ${attNames.join(', ') || '없음'}\\n본문:\\n${body}` },\n        ...pdfParts,\n      ] }],\n      generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: SCHEMA },\n    },\n  } });\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "1276ffaa-400e-43f4-9d4e-a36590152e2d",
+      "name": "Gemini 분석",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $json.model }}:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.geminiBody) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 6000
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "79a25c3a-4175-4f1a-994a-9c04df0b2012",
+      "name": "결과 정리",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Gemini 응답을 읽어 시트에 쓸 행, 답장 초안, 알림 여부를 만든다.\nconst CONFIDENCE_MIN = 0.7;   // 이보다 확신이 낮으면 '검토필요'로 보냄\n\nconst mail = $('메일 정리').item.json;\nlet r = null, err = '';\ntry {\n  let text = ($json.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');\n  text = text.replace(/^```(json)?\\s*/i, '').replace(/```\\s*$/, '');\n  r = JSON.parse(text);\n} catch (e) {\n  err = $json.error ? 'AI 호출 실패: ' + String($json.error.message || $json.error).slice(0, 100) : 'AI 응답을 해석하지 못함';\n}\n\nconst category = r?.category || '알수없음';\nconst confidence = typeof r?.confidence === 'number' ? Math.round(r.confidence * 100) / 100 : 0;\nconst urgency = r?.urgency || '';\nconst inv = r?.invoice || {}, res = r?.resume || {}, inq = r?.inquiry || {};\n\nlet route = category, reviewReason = '';\nif (err) { route = '검토필요'; reviewReason = err; }\nelse if (confidence < CONFIDENCE_MIN) { route = '검토필요'; reviewReason = `확신도 낮음 (${confidence}) - ${r.reason || ''}`; }\n\nconst base = { '접수일시': mail.receivedAt, '메일ID': mail.mailId, '테스트ID': mail.testId };\nlet row = {}, draft = null;\nif (route === '청구서') {\n  row = { ...base, '발행처': inv.vendor, '청구번호': inv.invoice_no, '합계금액': inv.total, '발행일': inv.issue_date,\n          '지급기한': inv.due_date, '긴급도': urgency, '확신도': confidence, '요약': r.summary };\n} else if (route === '이력서') {\n  row = { ...base, '이름': res.name, '지원직무': res.position, '경력연수': res.years, '주요기술': (res.skills || []).join(', '),\n          '이메일': res.email, '전화번호': res.phone, '확신도': confidence, '요약': r.summary };\n  draft = { subject: `Re: ${mail.subject}`,\n            body: `${res.name || '지원자'}님, 안녕하세요.\\n채용 담당자입니다.\\n\\n${res.position || ''} 포지션에 지원해 주셔서 감사합니다. 서류 검토 후 결과를 안내드리겠습니다.\\n\\n채용팀 드림` };\n} else if (route === '문의') {\n  row = { ...base, '고객명': inq.customer, '세부유형': inq.type, '긴급도': urgency, '주문번호': inq.order_no,\n          '요청사항': inq.request, '요약': r.summary, '확신도': confidence, '답장초안': inq.reply_draft };\n  if (inq.reply_draft) draft = { subject: `Re: ${mail.subject}`, body: inq.reply_draft };\n} else if (route === '검토필요') {\n  row = { ...base, '제목': mail.subject, 'AI_분류': category, '확신도': confidence, '검토사유': reviewReason, '요약': r?.summary || '' };\n}\n\nconst resultText = { '청구서': '청구서 탭 기록', '이력서': '이력서 탭 기록 + 답장 초안', '문의': '문의 탭 기록 + 답장 초안',\n                     '검토필요': '사람 검토 필요', '기타': '기록만 (처리 없음)' }[route] || route;\n\nreturn { json: {\n  sheetUrl: mail.sheetUrl,\n  route,\n  urgent: urgency === '높음',\n  row,\n  logRow: { ...base, '제목': mail.subject, '첨부파일': mail.attachments, 'AI_분류': category,\n            'AI_세부유형': inq.type || '', 'AI_긴급도': urgency, '확신도': confidence, '처리결과': resultText },\n  draft: draft ? { ...draft, to: mail.fromAddr, threadId: mail.threadId } : null,\n  alert: {\n    to: mail.toAddr,\n    subject: `[자동알림] 긴급 ${category}: ${mail.subject}`,\n    body: `긴급 메일이 들어왔습니다.\\n\\n분류: ${category}\\n제목: ${mail.subject}\\n보낸 사람: ${mail.fromAddr}\\n요약: ${r?.summary || ''}\\n근거: ${r?.reason || ''}\\n\\n구글 시트에서 확인하세요: ${mail.sheetUrl}`,\n  },\n} };"
+      }
+    },
+    {
+      "id": "610d0e75-a742-48f3-b199-ebccdcd0f077",
+      "name": "처리로그 기록",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        980,
+        80
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "={{ $json.sheetUrl }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "처리로그"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "접수일시": "={{ $json.logRow['접수일시'] }}",
+            "메일ID": "={{ $json.logRow['메일ID'] }}",
+            "테스트ID": "={{ $json.logRow['테스트ID'] }}",
+            "제목": "={{ $json.logRow['제목'] }}",
+            "첨부파일": "={{ $json.logRow['첨부파일'] }}",
+            "AI_분류": "={{ $json.logRow['AI_분류'] }}",
+            "AI_세부유형": "={{ $json.logRow['AI_세부유형'] }}",
+            "AI_긴급도": "={{ $json.logRow['AI_긴급도'] }}",
+            "확신도": "={{ $json.logRow['확신도'] }}",
+            "처리결과": "={{ $json.logRow['처리결과'] }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "접수일시",
+              "displayName": "접수일시",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "메일ID",
+              "displayName": "메일ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "테스트ID",
+              "displayName": "테스트ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "제목",
+              "displayName": "제목",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "첨부파일",
+              "displayName": "첨부파일",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "AI_분류",
+              "displayName": "AI_분류",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "AI_세부유형",
+              "displayName": "AI_세부유형",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "AI_긴급도",
+              "displayName": "AI_긴급도",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "확신도",
+              "displayName": "확신도",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "처리결과",
+              "displayName": "처리결과",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {}
+    },
+    {
+      "id": "13af54f7-2d3d-4a88-ab27-753a97b48dc8",
+      "name": "분류별로 나누기",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        980,
+        380
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "9bbf9d42-383d-4b32-8360-1ed9234ae475",
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "청구서",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "청구서"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "24ea3077-50dc-45a3-bf1d-19df5fc1c65e",
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "이력서",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "이력서"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "17b01a4b-3368-4659-9f6b-fae275c9d59a",
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "문의",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "문의"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "ade1a7a9-b632-4953-8ee5-ad2368d6a6d9",
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "검토필요",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "검토필요"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "b17662ad-ecf8-4d5e-9cd0-f3fee973b7a9",
+      "name": "청구서 탭 기록",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1260,
+        240
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "={{ $json.sheetUrl }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "청구서"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "접수일시": "={{ $json.row['접수일시'] }}",
+            "메일ID": "={{ $json.row['메일ID'] }}",
+            "테스트ID": "={{ $json.row['테스트ID'] }}",
+            "발행처": "={{ $json.row['발행처'] }}",
+            "청구번호": "={{ $json.row['청구번호'] }}",
+            "합계금액": "={{ $json.row['합계금액'] }}",
+            "발행일": "={{ $json.row['발행일'] }}",
+            "지급기한": "={{ $json.row['지급기한'] }}",
+            "긴급도": "={{ $json.row['긴급도'] }}",
+            "확신도": "={{ $json.row['확신도'] }}",
+            "요약": "={{ $json.row['요약'] }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "접수일시",
+              "displayName": "접수일시",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "메일ID",
+              "displayName": "메일ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "테스트ID",
+              "displayName": "테스트ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "발행처",
+              "displayName": "발행처",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "청구번호",
+              "displayName": "청구번호",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "합계금액",
+              "displayName": "합계금액",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "발행일",
+              "displayName": "발행일",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "지급기한",
+              "displayName": "지급기한",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "긴급도",
+              "displayName": "긴급도",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "확신도",
+              "displayName": "확신도",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "요약",
+              "displayName": "요약",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {}
+    },
+    {
+      "id": "a70c1a4f-81af-4dae-9f1f-85b4b924d096",
+      "name": "이력서 탭 기록",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1260,
+        400
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "={{ $json.sheetUrl }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "이력서"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "접수일시": "={{ $json.row['접수일시'] }}",
+            "메일ID": "={{ $json.row['메일ID'] }}",
+            "테스트ID": "={{ $json.row['테스트ID'] }}",
+            "이름": "={{ $json.row['이름'] }}",
+            "지원직무": "={{ $json.row['지원직무'] }}",
+            "경력연수": "={{ $json.row['경력연수'] }}",
+            "주요기술": "={{ $json.row['주요기술'] }}",
+            "이메일": "={{ $json.row['이메일'] }}",
+            "전화번호": "={{ $json.row['전화번호'] }}",
+            "확신도": "={{ $json.row['확신도'] }}",
+            "요약": "={{ $json.row['요약'] }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "접수일시",
+              "displayName": "접수일시",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "메일ID",
+              "displayName": "메일ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "테스트ID",
+              "displayName": "테스트ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "이름",
+              "displayName": "이름",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "지원직무",
+              "displayName": "지원직무",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "경력연수",
+              "displayName": "경력연수",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "주요기술",
+              "displayName": "주요기술",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "이메일",
+              "displayName": "이메일",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "전화번호",
+              "displayName": "전화번호",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "확신도",
+              "displayName": "확신도",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "요약",
+              "displayName": "요약",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {}
+    },
+    {
+      "id": "c465617c-ec6b-42f6-b5e9-43b6d3882fb5",
+      "name": "문의 탭 기록",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1260,
+        560
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "={{ $json.sheetUrl }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "문의"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "접수일시": "={{ $json.row['접수일시'] }}",
+            "메일ID": "={{ $json.row['메일ID'] }}",
+            "테스트ID": "={{ $json.row['테스트ID'] }}",
+            "고객명": "={{ $json.row['고객명'] }}",
+            "세부유형": "={{ $json.row['세부유형'] }}",
+            "긴급도": "={{ $json.row['긴급도'] }}",
+            "주문번호": "={{ $json.row['주문번호'] }}",
+            "요청사항": "={{ $json.row['요청사항'] }}",
+            "요약": "={{ $json.row['요약'] }}",
+            "확신도": "={{ $json.row['확신도'] }}",
+            "답장초안": "={{ $json.row['답장초안'] }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "접수일시",
+              "displayName": "접수일시",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "메일ID",
+              "displayName": "메일ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "테스트ID",
+              "displayName": "테스트ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "고객명",
+              "displayName": "고객명",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "세부유형",
+              "displayName": "세부유형",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "긴급도",
+              "displayName": "긴급도",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "주문번호",
+              "displayName": "주문번호",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "요청사항",
+              "displayName": "요청사항",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "요약",
+              "displayName": "요약",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "확신도",
+              "displayName": "확신도",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "답장초안",
+              "displayName": "답장초안",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {}
+    },
+    {
+      "id": "01ee6207-3f21-41b6-930a-02d853d1df30",
+      "name": "검토필요 탭 기록",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1260,
+        720
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "={{ $json.sheetUrl }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "검토필요"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "접수일시": "={{ $json.row['접수일시'] }}",
+            "메일ID": "={{ $json.row['메일ID'] }}",
+            "테스트ID": "={{ $json.row['테스트ID'] }}",
+            "제목": "={{ $json.row['제목'] }}",
+            "AI_분류": "={{ $json.row['AI_분류'] }}",
+            "확신도": "={{ $json.row['확신도'] }}",
+            "검토사유": "={{ $json.row['검토사유'] }}",
+            "요약": "={{ $json.row['요약'] }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "접수일시",
+              "displayName": "접수일시",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "메일ID",
+              "displayName": "메일ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "테스트ID",
+              "displayName": "테스트ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "제목",
+              "displayName": "제목",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "AI_분류",
+              "displayName": "AI_분류",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "확신도",
+              "displayName": "확신도",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "검토사유",
+              "displayName": "검토사유",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "요약",
+              "displayName": "요약",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {}
+    },
+    {
+      "id": "311a2dfd-db13-445e-ad54-fa8ed9456223",
+      "name": "답장 초안 저장",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1540,
+        440
+      ],
+      "parameters": {
+        "resource": "draft",
+        "operation": "create",
+        "subject": "={{ $json.draft.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.draft.body }}",
+        "options": {
+          "sendTo": "={{ $json.draft.to }}",
+          "threadId": "={{ $json.draft.threadId }}"
+        }
+      }
+    },
+    {
+      "id": "9cb36d02-38a9-45ec-bc57-c0c43e9477ba",
+      "name": "긴급한가?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        980,
+        640
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "8ee3d132-1c16-4b76-8c8e-07e82b672190",
+              "leftValue": "={{ $json.urgent }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "88adac40-5b2c-432c-bd5a-9d91d9980ceb",
+      "name": "긴급 알림 메일",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1260,
+        640
+      ],
+      "parameters": {
+        "sendTo": "={{ $json.alert.to }}",
+        "subject": "={{ $json.alert.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.alert.body }}",
+        "options": {
+          "appendAttribution": false
+        }
+      }
+    },
+    {
+      "id": "b382bcdf-da0d-47f6-a0a9-d15eab7606b7",
+      "name": "메모 9a37",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -160
+      ],
+      "parameters": {
+        "content": "## 📥 AI 메일 자동 분류·처리\n\n1. 새 메일과 첨부 PDF를 가져옴\n2. Gemini가 PDF를 직접 읽고 (스캔본 포함) 분류·추출\n3. 결과를 구글 시트 탭별로 기록\n4. 문의·이력서는 답장 초안을 임시보관함에 저장 (자동 발송 안 함)\n5. 긴급 건은 알림 메일\n\n⚙️ 설정은 **메일 정리** 노드 맨 위에서",
+        "width": 520,
+        "height": 400,
+        "color": 4
+      }
+    },
+    {
+      "id": "b0c162b5-0a7b-446c-b1dc-c74809d0b1c8",
+      "name": "메모 8c59",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        960,
+        820
+      ],
+      "parameters": {
+        "content": "### 사람이 확인하는 장치\n- 확신도 0.7 미만 → **검토필요** 탭\n- 답장은 초안만 만들고 보내지 않음",
+        "width": 360,
+        "height": 160,
+        "color": 3
+      }
+    }
+  ],
+  "connections": {
+    "Gmail 새 메일": {
+      "main": [
+        [
+          {
+            "node": "메일 정리",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "메일 정리": {
+      "main": [
+        [
+          {
+            "node": "Gemini 분석",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini 분석": {
+      "main": [
+        [
+          {
+            "node": "결과 정리",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "결과 정리": {
+      "main": [
+        [
+          {
+            "node": "처리로그 기록",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "분류별로 나누기",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "긴급한가?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "분류별로 나누기": {
+      "main": [
+        [
+          {
+            "node": "청구서 탭 기록",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "이력서 탭 기록",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "답장 초안 저장",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "문의 탭 기록",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "답장 초안 저장",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "검토필요 탭 기록",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "긴급한가?": {
+      "main": [
+        [
+          {
+            "node": "긴급 알림 메일",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Seoul"
+  },
+  "pinData": {},
+  "active": false
+}

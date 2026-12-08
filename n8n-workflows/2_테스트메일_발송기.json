@@ -1,0 +1,337 @@
+{
+  "name": "테스트 메일 발송기",
+  "nodes": [
+    {
+      "id": "f8cde4ba-ec47-49be-8c13-06c4b91d18a2",
+      "name": "실행 버튼",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "7591a3e9-9075-45de-a960-674364d1301a",
+      "name": "보낼메일 탭 읽기",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        220,
+        300
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "https://docs.google.com/spreadsheets/d/1dlNeJgBcp9ZIWYB2rDuhF-H414yBuxBMj6VJdYYmR-o/edit"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "보낼메일"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "c86dab85-500d-475b-b876-df479b5f2345",
+      "name": "보낼 범위 고르기",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// ▼ 보낼 범위: 처음엔 3~5개로 시험해 보고, 잘 되면 전체로 늘리세요.\nconst FROM_ID = 'T01';\nconst TO_ID = 'T47';\nconst ONLY = [];   // 특정 번호만 다시 보낼 때: ['T06', 'T07']\n// ▲\n\nconst n = id => parseInt(String(id).replace(/\\D/g, ''), 10);\nreturn $input.all().filter(it => {\n  const k = n(it.json['테스트ID']);\n  return ONLY.length ? ONLY.includes(it.json['테스트ID']) : (k >= n(FROM_ID) && k <= n(TO_ID));\n});"
+      }
+    },
+    {
+      "id": "df3c635d-dd4f-4ecc-ac31-8840f8931d04",
+      "name": "하나씩 보내기",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        660,
+        300
+      ],
+      "parameters": {
+        "options": {}
+      }
+    },
+    {
+      "id": "2c06eb63-b164-4df6-9347-cc0dd744fe98",
+      "name": "첨부파일 있나?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        380
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "9cf936de-7ad9-43b6-b62f-030e3b447a88",
+              "leftValue": "={{ $json['첨부파일'] }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "c4b5dfd1-9d38-467d-8fc1-93074f081e3c",
+      "name": "드라이브에서 PDF 찾기",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        1100,
+        280
+      ],
+      "parameters": {
+        "resource": "fileFolder",
+        "searchMethod": "name",
+        "queryString": "={{ $json['첨부파일'] }}",
+        "returnAll": false,
+        "limit": 1,
+        "filter": {},
+        "options": {}
+      }
+    },
+    {
+      "id": "a8f41f57-8860-45d7-8634-afcb4002bc6c",
+      "name": "PDF 내려받기",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        1320,
+        280
+      ],
+      "parameters": {
+        "operation": "download",
+        "fileId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.id }}"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "444182b0-9237-462b-933e-9cb26b2472fb",
+      "name": "첨부해서 보내기",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1540,
+        280
+      ],
+      "parameters": {
+        "sendTo": "여기에_받는_Gmail_주소",
+        "subject": "={{ $('하나씩 보내기').item.json['제목'] }}",
+        "emailType": "text",
+        "message": "={{ $('하나씩 보내기').item.json['본문'] }}",
+        "options": {
+          "appendAttribution": false,
+          "attachmentsUi": {
+            "attachmentsBinary": [
+              {
+                "property": "data"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "d7203d44-2118-44e8-ae2c-e4f2b983060f",
+      "name": "그냥 보내기",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1100,
+        480
+      ],
+      "parameters": {
+        "sendTo": "여기에_받는_Gmail_주소",
+        "subject": "={{ $json['제목'] }}",
+        "emailType": "text",
+        "message": "={{ $json['본문'] }}",
+        "options": {
+          "appendAttribution": false
+        }
+      }
+    },
+    {
+      "id": "15e784e8-9bae-4677-bf95-8328d1e8d532",
+      "name": "3초 쉬기",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1760,
+        380
+      ],
+      "parameters": {
+        "amount": 3
+      }
+    },
+    {
+      "id": "9926a03b-a0c6-48e8-a79b-317a40549b67",
+      "name": "메모 c88c",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        20
+      ],
+      "parameters": {
+        "content": "## 🧪 테스트 메일 발송기\n구글 시트 **보낼메일** 탭의 메일을 받는 Gmail로 보냅니다.\n첨부 PDF는 구글 드라이브에 올려둔 파일을 이름으로 찾아 붙입니다.\n\n바꿀 곳: 시트 주소, 받는 Gmail 주소 (보내기 노드 2개), 보낼 범위",
+        "width": 560,
+        "height": 220,
+        "color": 5
+      }
+    }
+  ],
+  "connections": {
+    "실행 버튼": {
+      "main": [
+        [
+          {
+            "node": "보낼메일 탭 읽기",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "보낼메일 탭 읽기": {
+      "main": [
+        [
+          {
+            "node": "보낼 범위 고르기",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "보낼 범위 고르기": {
+      "main": [
+        [
+          {
+            "node": "하나씩 보내기",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "하나씩 보내기": {
+      "main": [
+        [],
+        [
+          {
+            "node": "첨부파일 있나?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "첨부파일 있나?": {
+      "main": [
+        [
+          {
+            "node": "드라이브에서 PDF 찾기",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "그냥 보내기",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "드라이브에서 PDF 찾기": {
+      "main": [
+        [
+          {
+            "node": "PDF 내려받기",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PDF 내려받기": {
+      "main": [
+        [
+          {
+            "node": "첨부해서 보내기",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "첨부해서 보내기": {
+      "main": [
+        [
+          {
+            "node": "3초 쉬기",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "그냥 보내기": {
+      "main": [
+        [
+          {
+            "node": "3초 쉬기",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3초 쉬기": {
+      "main": [
+        [
+          {
+            "node": "하나씩 보내기",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Seoul"
+  },
+  "pinData": {},
+  "active": false
+}
